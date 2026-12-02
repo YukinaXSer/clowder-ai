@@ -162,7 +162,18 @@ function bindSidebar() {
   const groupPrefs = store.get('sidebar-groups', {});
   const owner = sidebarOwner;
   const groupKeys = ['recent', 'pinned', 'project', 'favorites', 'system'];
-  const savedGroup = store.get('sidebar-group-mode', null);
+  let savedGroup = store.get('sidebar-group-mode', null);
+  if (groupKeys.indexOf(savedGroup) < 0) {
+    try {
+      const legacyGroup = localStorage.getItem('cat-cafe:sidebar:active-tab');
+      if (groupKeys.indexOf(legacyGroup) >= 0) {
+        savedGroup = legacyGroup;
+        store.set('sidebar-group-mode', legacyGroup);
+      }
+    } catch (e) {
+      // Storage can be unavailable during startup; preserve the host's initial selection.
+    }
+  }
   if (groupKeys.indexOf(savedGroup) >= 0) CS.group = savedGroup;
   SET_AFTER['cs.group'] = function (value) {
     if (groupKeys.indexOf(value) >= 0) store.set('sidebar-group-mode', value);

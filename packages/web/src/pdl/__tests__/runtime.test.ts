@@ -221,7 +221,7 @@ async function boot(
   richRenderer?: () => Promise<string>,
   project: Record<string, unknown> | ((engine: EngineData) => Record<string, unknown>) = {},
   setupApi?: (port: FixtureApi) => void,
-  local: Record<string, unknown> = {},
+  local: Record<string, unknown> | ((storage: Storage) => void) = {},
   projectSource: Record<string, unknown> = {},
 ) {
   const dom = new JSDOM('<!doctype html><div id="app"></div>', {
@@ -230,8 +230,10 @@ async function boot(
     pretendToBeVisual: true,
   });
   const w = dom.window;
-  for (const [key, value] of Object.entries(local))
-    w.localStorage.setItem('clowder-proto3:' + key, JSON.stringify(value));
+  if (typeof local === 'function') local(w.localStorage);
+  else
+    for (const [key, value] of Object.entries(local))
+      w.localStorage.setItem('clowder-proto3:' + key, JSON.stringify(value));
   const errors = vi.spyOn(w.console, 'error').mockImplementation(() => {});
   w.document.documentElement.style.setProperty('--hold-toast', defaultThemePdl().tokens.base['--hold-toast']);
   await new Promise<void>((resolve) => w.document.addEventListener('DOMContentLoaded', resolve, { once: true }));
@@ -8825,6 +8827,127 @@ it('reads watcher sources only in the projection and writes configuration and nu
 });
 
 describe('console sidebar group preference', () => {
+  async function withStorage(theme: string, configure: (storage: Storage) => void) {
+    return boot(
+      undefined,
+      undefined,
+      undefined,
+      {},
+      (port) => {
+        const get = port.get;
+        port.get = async (path, params) => {
+          if (path === '/api/config/console-themes') return { themes: { active: theme, customs: [] } };
+          if (path === '/api/accounts') return { providers: [] };
+          if (path.startsWith('/api/accounts/')) return { selection: { members: [] } };
+          return get(path, params);
+        };
+      },
+      configure,
+    );
+  }
+
+  for (const theme of ['sys:1', 'pkg:v2']) {
+    it.each(['favorites', 'project'])('upgrades classic %s on the first boot: ' + theme, async (legacy) => {
+      const { dom, w, ui, errors } = await withStorage(theme, (storage) => {
+        storage.setItem('cat-cafe:sidebar:active-tab', legacy);
+      });
+      try {
+        expect(ui.group).toBe(legacy);
+        expect(w.eval('VM.cafeNavShell().group')).toBe(legacy);
+        expect(JSON.parse(w.localStorage.getItem('clowder-proto3:sidebar-group-mode')!)).toBe(legacy);
+        expect(w.localStorage.getItem('cat-cafe:sidebar:active-tab')).toBe(legacy);
+        expect(errors).not.toHaveBeenCalled();
+      } finally {
+        dom.window.close();
+      }
+    });
+
+    it.each(['recent', 'pinned', 'project', 'favorites', 'system'])(
+      'prefers valid PDL %s to classic project: ' + theme,
+      async (group) => {
+        const { dom, w, ui } = await withStorage(theme, (storage) => {
+          storage.setItem('cat-cafe:sidebar:active-tab', 'project');
+          storage.setItem('clowder-proto3:sidebar-group-mode', JSON.stringify(group));
+        });
+        try {
+          expect(ui.group).toBe(group);
+          expect(JSON.parse(w.localStorage.getItem('clowder-proto3:sidebar-group-mode')!)).toBe(group);
+          expect(w.localStorage.getItem('cat-cafe:sidebar:active-tab')).toBe('project');
+        } finally {
+          dom.window.close();
+        }
+      },
+    );
+
+    it.each(['{broken', 'null', '7', '"unknown"'])(
+      'upgrades classic favorites when PDL storage is %s: ' + theme,
+      async (raw) => {
+        const { dom, w, ui } = await withStorage(theme, (storage) => {
+          storage.setItem('cat-cafe:sidebar:active-tab', 'favorites');
+          storage.setItem('clowder-proto3:sidebar-group-mode', raw);
+        });
+        try {
+          expect(ui.group).toBe('favorites');
+          expect(JSON.parse(w.localStorage.getItem('clowder-proto3:sidebar-group-mode')!)).toBe('favorites');
+        } finally {
+          dom.window.close();
+        }
+      },
+    );
+
+    it.each(['', 'unknown', 'constructor', '"favorites"'])(
+      'keeps the initial group for invalid classic %j: ' + theme,
+      async (legacy) => {
+        const { dom, w, ui, errors } = await withStorage(theme, (storage) => {
+          storage.setItem('cat-cafe:sidebar:active-tab', legacy);
+        });
+        try {
+          expect(ui.group).toBe('recent');
+          expect(w.localStorage.getItem('clowder-proto3:sidebar-group-mode')).toBeNull();
+          expect(w.localStorage.getItem('cat-cafe:sidebar:active-tab')).toBe(legacy);
+          expect(errors).not.toHaveBeenCalled();
+        } finally {
+          dom.window.close();
+        }
+      },
+    );
+
+    it('keeps a classic selection usable when migration cannot write: ' + theme, async () => {
+      const { dom, w, ui, errors } = await withStorage(theme, (storage) => {
+        storage.setItem('cat-cafe:sidebar:active-tab', 'project');
+        vi.spyOn(Object.getPrototypeOf(storage), 'setItem').mockImplementation(() => {
+          throw new Error('storage blocked');
+        });
+      });
+      try {
+        expect(ui.group).toBe('project');
+        expect(w.localStorage.getItem('cat-cafe:sidebar:active-tab')).toBe('project');
+        expect(w.localStorage.getItem('clowder-proto3:sidebar-group-mode')).toBeNull();
+        expect(() => w.eval('A.set({path:"cs.group",v:"favorites"})')).not.toThrow();
+        expect(ui.group).toBe('favorites');
+        expect(errors).not.toHaveBeenCalled();
+      } finally {
+        dom.window.close();
+      }
+    });
+
+    it('keeps startup and selection usable when all storage reads fail: ' + theme, async () => {
+      const { dom, w, ui, errors } = await withStorage(theme, (storage) => {
+        vi.spyOn(Object.getPrototypeOf(storage), 'getItem').mockImplementation(() => {
+          throw new Error('storage blocked');
+        });
+      });
+      try {
+        expect(ui.group).toBe('recent');
+        expect(() => w.eval('A.set({path:"cs.group",v:"favorites"})')).not.toThrow();
+        expect(ui.group).toBe('favorites');
+        expect(errors).not.toHaveBeenCalled();
+      } finally {
+        dom.window.close();
+      }
+    });
+  }
+
   it.each([
     'recent',
     'pinned',
