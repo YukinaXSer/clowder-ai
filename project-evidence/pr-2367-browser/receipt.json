@@ -1,0 +1,18 @@
+{
+  "status": "passed",
+  "origin": "http://127.0.0.1:65320",
+  "posts": [
+    {
+      "path": "/api/taste-proposals/taste-browser/approve",
+      "body": {
+        "decisionDigest": "browser-exact-digest"
+      }
+    },
+    {
+      "path": "/api/profile-updates/profile-browser/approve",
+      "body": {}
+    }
+  ],
+  "errors": [],
+  "source": "real Next page with controlled authenticated HTTP fixtures; stale pending F221 and F231 original cards"
+}
